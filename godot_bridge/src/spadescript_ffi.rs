@@ -1,3 +1,19 @@
+#[cfg(windows)]
+mod win32_dyn {
+    use std::ffi::{c_char, c_int, c_void};
+
+    pub type HMODULE = *mut c_void;
+    pub type FARPROC = *mut c_void;
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        pub fn LoadLibraryA(lp_lib_file_name: *const c_char) -> HMODULE;
+        pub fn GetProcAddress(h_module: HMODULE, lp_proc_name: *const c_char) -> FARPROC;
+        pub fn FreeLibrary(h_lib_module: HMODULE) -> c_int;
+        pub fn GetLastError() -> u32;
+    }
+}
+
 use std::ffi::{c_char, c_double, c_int, c_void, CStr, CString};
 use std::fs;
 use std::path::Path;
@@ -54,7 +70,10 @@ impl SpadeVmBridge {
                     if let Some(free_fn) = fn_free {
                         free_fn(vm);
                     }
-                    libc::dlclose(lib_handle);
+                    #[cfg(unix)]
+                    unsafe { libc::dlclose(lib_handle); }
+                    #[cfg(windows)]
+                    if !(lib_handle).is_null() { win32_dyn::FreeLibrary(lib_handle as win32_dyn::HMODULE); }
                 }
                 return Err(err_msg);
             }
@@ -98,14 +117,35 @@ impl SpadeVmBridge {
 
             for cand in candidates {
                 let c_path = CString::new(*cand).unwrap();
-                let h = libc::dlopen(c_path.as_ptr(), libc::RTLD_LAZY);
+                let h: *mut c_void = unsafe {
+                    #[cfg(unix)]
+                    { libc::dlopen(c_path.as_ptr(), libc::RTLD_LAZY) }
+                    #[cfg(windows)]
+                    { win32_dyn::LoadLibraryA(c_path.as_ptr()) as *mut c_void }
+                };
                 if !h.is_null() {
                     handle = h;
                     break;
                 }
-                let err_ptr = libc::dlerror();
-                if !err_ptr.is_null() {
-                    last_err = CStr::from_ptr(err_ptr).to_string_lossy().into_owned();
+                let err_str: String = {
+                    #[cfg(unix)]
+                    {
+                        unsafe {
+                            let p = libc::dlerror();
+                            if p.is_null() {
+                                "unknown dlopen error".to_string()
+                            } else {
+                                std::ffi::CStr::from_ptr(p).to_string_lossy().into_owned()
+                            }
+                        }
+                    }
+                    #[cfg(windows)]
+                    {
+                        format!("LoadLibraryA failed with code {}", unsafe { win32_dyn::GetLastError() })
+                    }
+                };
+                if !err_str.is_empty() {
+                    last_err = err_str;
                 }
             }
 
@@ -142,7 +182,10 @@ impl SpadeVmBridge {
 
     unsafe fn lookup_sym(handle: *mut c_void, name: &str) -> Option<*mut c_void> {
         let c_name = CString::new(name).ok()?;
-        let sym = libc::dlsym(handle, c_name.as_ptr());
+        #[cfg(unix)]
+        let sym = unsafe { libc::dlsym(handle, c_name.as_ptr()) };
+        #[cfg(windows)]
+        let sym = unsafe { win32_dyn::GetProcAddress(handle as win32_dyn::HMODULE, c_name.as_ptr()) as *mut std::ffi::c_void };
         if sym.is_null() {
             None
         } else {
@@ -201,7 +244,10 @@ impl Drop for SpadeVmBridge {
                 self.vm = ptr::null_mut();
             }
             if !self.lib_handle.is_null() {
-                libc::dlclose(self.lib_handle);
+                #[cfg(unix)]
+                unsafe { libc::dlclose(self.lib_handle); }
+                #[cfg(windows)]
+                if !(self.lib_handle).is_null() { win32_dyn::FreeLibrary(self.lib_handle as win32_dyn::HMODULE); }
                 self.lib_handle = ptr::null_mut();
             }
         }

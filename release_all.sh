@@ -1,16 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# ==============================================================================
-# release_all.sh — Build & package the Godot-SpadeScript deliverables:
-#   1. SpadeScript library (.ss): stdlib/spadescript_godot.ss
-#   2. Godot GDExtension bundle: spadescript.gdextension + bin/libgodot_bridge.so
-#      + bin/libspadescript.so
-# Packages release archives + SHA256SUMS.txt, pushes branch & tag to
-# https://github.com/KodingKrish/Godot-SpadeScript, and publishes the GitHub
-# Release via REST API.
-# ==============================================================================
-
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$REPO_ROOT"
 
@@ -80,7 +70,7 @@ do
 done
 
 echo ""
-echo "=== 2. Building GDExtension Bundle ==="
+echo "=== 2. Building GDExtension Binaries (Linux & Windows) ==="
 if [[ -x "$REPO_ROOT/build.sh" ]]; then
   "$REPO_ROOT/build.sh"
 elif [[ -f "$REPO_ROOT/godot_bridge/Cargo.toml" ]]; then
@@ -94,9 +84,6 @@ elif [[ -f "$REPO_ROOT/godot_bridge/Cargo.toml" ]]; then
       break
     fi
   done
-else
-  echo "[error] Could not find build.sh or godot_bridge/Cargo.toml" >&2
-  exit 1
 fi
 
 SO_SRC="$REPO_ROOT/spadescript-v0.1.5-linux-x64/SpadeScript/deps/libspadescript.so"
@@ -105,9 +92,44 @@ if [[ -f "$SO_SRC" ]]; then
   echo "[ok] Staged $SO_SRC -> bin/libspadescript.so"
 fi
 
+WIN_TARGET="x86_64-pc-windows-gnu"
+WIN_BRIDGE_OUT=""
+if [[ -f "$REPO_ROOT/godot_bridge/Cargo.toml" ]]; then
+  if rustup target list --installed | grep -qx "$WIN_TARGET" || rustup target add "$WIN_TARGET"; then
+    if cargo build --release --target "$WIN_TARGET" --manifest-path "$REPO_ROOT/godot_bridge/Cargo.toml"; then
+      for candidate_dll in \
+        "$REPO_ROOT/godot_bridge/target/$WIN_TARGET/release/godot_bridge.dll" \
+        "$REPO_ROOT/target/$WIN_TARGET/release/godot_bridge.dll"
+      do
+        if [[ -f "$candidate_dll" ]]; then
+          cp -f "$candidate_dll" "$REPO_ROOT/bin/godot_bridge.dll"
+          WIN_BRIDGE_OUT="$REPO_ROOT/bin/godot_bridge.dll"
+          echo "[ok] Built & staged $WIN_BRIDGE_OUT"
+          break
+        fi
+      done
+    else
+      echo "[warn] Windows cross-build failed (check that mingw-w64 / x86_64-w64-mingw32-gcc is installed)."
+    fi
+  fi
+fi
+
+WIN_SS_DLL=""
+for win_ss_candidate in \
+  "$REPO_ROOT/spadescript-v0.1.5-windows-x64/SpadeScript/deps/spadescript.dll" \
+  "$REPO_ROOT/deps/windows-x64/spadescript.dll" \
+  "$REPO_ROOT/bin/spadescript.dll"
+do
+  if [[ -f "$win_ss_candidate" ]]; then
+    cp -f "$win_ss_candidate" "$REPO_ROOT/bin/spadescript.dll"
+    WIN_SS_DLL="$REPO_ROOT/bin/spadescript.dll"
+    echo "[ok] Staged $win_ss_candidate -> bin/spadescript.dll"
+    break
+  fi
+done
+
 echo ""
 echo "=== 3. Packaging Release Artifacts ==="
-# Deliverable A: Standalone SpadeScript Godot .ss library archive
 SS_PKG_NAME="${PKG_PREFIX}-stdlib-${TAG}"
 SS_STAGE="$BUILT_TAG_DIR/$SS_PKG_NAME"
 rm -rf "$SS_STAGE"
@@ -118,20 +140,41 @@ cp "$MERGED_SS" "$SS_STAGE/spadescript_godot.ss"
 (cd "$BUILT_TAG_DIR" && tar -czf "$DIST_DIR/${SS_PKG_NAME}.tar.gz" "$SS_PKG_NAME")
 echo "[ok] Packaged $DIST_DIR/${SS_PKG_NAME}.tar.gz"
 
-# Deliverable B: GDExtension bundle archive
-GD_PKG_NAME="${PKG_PREFIX}-gdextension-${TAG}"
-GD_STAGE="$BUILT_TAG_DIR/$GD_PKG_NAME"
-rm -rf "$GD_STAGE"
-mkdir -p "$GD_STAGE/bin"
-[[ -f "$REPO_ROOT/spadescript.gdextension" ]] && cp "$REPO_ROOT/spadescript.gdextension" "$GD_STAGE/"
-[[ -f "$REPO_ROOT/bin/libgodot_bridge.so" ]] && cp "$REPO_ROOT/bin/libgodot_bridge.so" "$GD_STAGE/bin/"
-[[ -f "$REPO_ROOT/bin/libspadescript.so" ]] && cp "$REPO_ROOT/bin/libspadescript.so" "$GD_STAGE/bin/"
-[[ -f "$REPO_ROOT/README.md" ]] && cp "$REPO_ROOT/README.md" "$GD_STAGE/"
-[[ -f "$REPO_ROOT/LICENSE" ]] && cp "$REPO_ROOT/LICENSE" "$GD_STAGE/"
-(cd "$BUILT_TAG_DIR" && tar -czf "$DIST_DIR/${GD_PKG_NAME}.tar.gz" "$GD_PKG_NAME")
-echo "[ok] Packaged $DIST_DIR/${GD_PKG_NAME}.tar.gz"
+if [[ -f "$REPO_ROOT/bin/libgodot_bridge.so" ]]; then
+  LNX_PKG_NAME="${PKG_PREFIX}-gdextension-linux-x64-${TAG}"
+  LNX_STAGE="$BUILT_TAG_DIR/$LNX_PKG_NAME"
+  rm -rf "$LNX_STAGE"
+  mkdir -p "$LNX_STAGE/bin"
+  [[ -f "$REPO_ROOT/spadescript.gdextension" ]] && cp "$REPO_ROOT/spadescript.gdextension" "$LNX_STAGE/"
+  cp "$REPO_ROOT/bin/libgodot_bridge.so" "$LNX_STAGE/bin/"
+  [[ -f "$REPO_ROOT/bin/libspadescript.so" ]] && cp "$REPO_ROOT/bin/libspadescript.so" "$LNX_STAGE/bin/"
+  [[ -f "$REPO_ROOT/README.md" ]] && cp "$REPO_ROOT/README.md" "$LNX_STAGE/"
+  [[ -f "$REPO_ROOT/LICENSE" ]] && cp "$REPO_ROOT/LICENSE" "$LNX_STAGE/"
+  (cd "$BUILT_TAG_DIR" && tar -czf "$DIST_DIR/${LNX_PKG_NAME}.tar.gz" "$LNX_PKG_NAME")
+  echo "[ok] Packaged $DIST_DIR/${LNX_PKG_NAME}.tar.gz"
+fi
 
-# Generate SHA256SUMS.txt
+if [[ -n "$WIN_BRIDGE_OUT" && -f "$WIN_BRIDGE_OUT" ]]; then
+  WIN_PKG_NAME="${PKG_PREFIX}-gdextension-windows-x64-${TAG}"
+  WIN_STAGE="$BUILT_TAG_DIR/$WIN_PKG_NAME"
+  rm -rf "$WIN_STAGE"
+  mkdir -p "$WIN_STAGE/bin"
+  [[ -f "$REPO_ROOT/spadescript.gdextension" ]] && cp "$REPO_ROOT/spadescript.gdextension" "$WIN_STAGE/"
+  cp "$WIN_BRIDGE_OUT" "$WIN_STAGE/bin/"
+  [[ -n "$WIN_SS_DLL" && -f "$WIN_SS_DLL" ]] && cp "$WIN_SS_DLL" "$WIN_STAGE/bin/"
+  [[ -f "$REPO_ROOT/README.md" ]] && cp "$REPO_ROOT/README.md" "$WIN_STAGE/"
+  [[ -f "$REPO_ROOT/LICENSE" ]] && cp "$REPO_ROOT/LICENSE" "$WIN_STAGE/"
+  if command -v zip >/dev/null 2>&1; then
+    (cd "$BUILT_TAG_DIR" && zip -qr "$DIST_DIR/${WIN_PKG_NAME}.zip" "$WIN_PKG_NAME")
+    echo "[ok] Packaged $DIST_DIR/${WIN_PKG_NAME}.zip"
+  else
+    (cd "$BUILT_TAG_DIR" && tar -czf "$DIST_DIR/${WIN_PKG_NAME}.tar.gz" "$WIN_PKG_NAME")
+    echo "[ok] Packaged $DIST_DIR/${WIN_PKG_NAME}.tar.gz (zip not installed)"
+  fi
+else
+  echo "[info] Skipping Windows GDExtension archive because godot_bridge.dll was not built on this host."
+fi
+
 shopt -s nullglob
 archives=("$DIST_DIR"/*.tar.gz "$DIST_DIR"/*.zip)
 shopt -u nullglob
@@ -147,7 +190,6 @@ if [[ ${#archives[@]} -gt 0 ]]; then
   echo "[ok] Wrote SHA256SUMS.txt"
 fi
 
-# Prompt and sanitize GitHub PAT cleanly
 if [[ -z "${GH_PAT:-}" ]]; then
   read -r -s -p "Enter GitHub PAT: " GH_PAT
   echo ""
@@ -170,7 +212,6 @@ if [[ "$AUTH_CODE" != "200" ]]; then
 fi
 echo "[ok] GitHub PAT verified (HTTP 200)."
 
-# Commit, tag, and push to GitHub using PAT (and scrub token from origin URL on exit)
 BRANCH="$(git rev-parse --abbrev-ref HEAD)"
 REMOTE_HOST="github.com/${REPO}.git"
 ORIG_REMOTE="$(git remote get-url origin 2>/dev/null || echo "https://${REMOTE_HOST}")"
@@ -201,7 +242,6 @@ else
 fi
 git push origin "$TAG"
 
-# Create or fetch GitHub Release and upload assets
 RESP_FILE="$(mktemp)"
 trap 'rm -f "$RESP_FILE"; cleanup_remote' EXIT
 
