@@ -1,0 +1,16 @@
+# Rust build outputs
+target/
+godot_bridge/target/
+
+# Godot editor cache & local engine binaries
+.godot/
+godot_bin/
+godot
+
+# Local release staging & bundled toolchain archive
+dist/
+for_built/
+spadescript-v0.1.5-linux-x64/
+
+# Temporary helper scripts
+*.bak
